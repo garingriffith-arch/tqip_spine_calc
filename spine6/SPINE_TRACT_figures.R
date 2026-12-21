@@ -1,5 +1,5 @@
 # ==============================================================================
-# 31_build_SPINE_TRACT_final_figures_VERTICAL_FINAL_v4.R
+# SPINE_TRACT_figures_v2.R
 #
 # SPINE-TRACT PUBLIC / REVIEWER-FACING FIGURE PIPELINE
 #
@@ -31,7 +31,7 @@
 #   - predictor adjudication replaces generic feature-importance storytelling
 #
 # OUTPUT
-#   outputs/spine6_figures/
+#   outputs/spine6_figures_v2/
 #       PNG  300 dpi review copies
 #       TIFF 600 dpi LZW submission copies
 #
@@ -85,7 +85,7 @@ if (!dir.exists(PROJECT_DIR)) {
   stop("Project directory does not exist: ", PROJECT_DIR, call. = FALSE)
 }
 
-figure_dir <- file.path(PROJECT_DIR, "outputs", "spine6_figures")
+figure_dir <- file.path(PROJECT_DIR, "outputs", "spine6_figures_v2")
 source_dir <- file.path(figure_dir, "source_data")
 dir.create(figure_dir, recursive = TRUE, showWarnings = FALSE)
 dir.create(source_dir, recursive = TRUE, showWarnings = FALSE)
@@ -475,7 +475,7 @@ humanize_context_level <- function(
 # ------------------------------------------------------------------------------
 
 target_order <- c(
-  "disposition_postacute",
+"disposition_home","rehab","snf","ltach","other_inst",
   "disposition_death_hospice",
   "icu_any",
   "icu_ge8",
@@ -486,7 +486,8 @@ target_order <- c(
 )
 
 target_labels <- c(
-  "disposition_postacute" = "Institutional discharge",
+disposition_home="Home / home health",rehab="Inpatient rehabilitation",snf="SNF / intermediate care",ltach="Long-term acute care hospital",other_inst="Other institutional",
+  "disposition_postacute" = "Institutional (pooled)",
   "disposition_death_hospice" = "Death / hospice",
   "icu_any" = "Any ICU",
   "icu_ge8" = "ICU \u22658 d",
@@ -498,7 +499,7 @@ target_labels <- c(
 
 domain_for_target <- function(x) {
   fcase(
-    x %in% c("disposition_postacute", "disposition_death_hospice"), "Disposition",
+    x %in% c("disposition_home","rehab","snf","ltach","other_inst","disposition_postacute", "disposition_death_hospice"), "Disposition",
     x == "hlos_ge20", "Hospital LOS",
     x %in% c("icu_any", "icu_ge8"), "ICU",
     x %in% c("vent_any", "vent_ge8"), "Ventilation",
@@ -527,7 +528,7 @@ all_output_specs <- data.table(
   ),
   output_label = c(
     "Home / home health",
-    "Institutional discharge",
+    "Institutional (pooled)",
     "Death / hospice",
     "Hospital LOS \u22647 d",
     "Hospital LOS 8-19 d",
@@ -597,8 +598,8 @@ fit_calibration_curve <- function(d, grid_n = 150L, n_groups = 10L) {
     upper_95 = plogis(pr$fit + 1.96 * pr$se.fit)
   )
 
-  d[, rank_fraction := frank(p, ties.method = "average") / .N]
-  d[, group := pmin(n_groups, pmax(1L, ceiling(rank_fraction * n_groups)))]
+  d[, group := cut(p,unique(c(-Inf,quantile(p,seq_len(n_groups-1L)/n_groups,names=FALSE),Inf)),labels=FALSE)]
+
   anchors <- d[
     ,
     .(
@@ -980,7 +981,7 @@ save_figure(
   figure_2,
   "Figure_2_Temporal_Performance_Fingerprint",
   width = 11.0,
-  height = 6.5
+  height = 8.0
 )
 
 # ------------------------------------------------------------------------------
@@ -988,7 +989,7 @@ save_figure(
 # ------------------------------------------------------------------------------
 
 calibration_targets <- c(
-  "disposition_postacute",
+"disposition_home","rehab","snf","ltach","other_inst",
   "disposition_death_hospice",
   "icu_ge8",
   "vent_ge8",
@@ -1099,7 +1100,7 @@ make_calibration_panel <- function(output_id_value) {
         "\nSlope ",
         sprintf("%.2f", metric$calibration_slope[1L])
       ),
-      label.size = 0.15,
+
       fill = alpha("white", 0.85),
       color = BLACK
     ) +
@@ -1132,26 +1133,26 @@ cal_panels <- lapply(
   make_calibration_panel
 )
 
-figure_3a_top <- wrap_plots(
-  cal_panels[1:3],
-  ncol = 3
-)
+figure_3a <- wrap_plots(cal_panels,ncol=3)
 
-figure_3a_bottom <-
-  plot_spacer() +
-  cal_panels[[4L]] +
-  cal_panels[[5L]] +
-  plot_spacer() +
-  plot_layout(
-    widths = c(0.5, 1, 1, 0.5)
-  )
 
-figure_3a <-
-  figure_3a_top /
-  figure_3a_bottom +
-  plot_layout(
-    heights = c(1, 1)
-  )
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 # ------------------------------------------------------------------------------
 # 9. FIGURE 3B — 2024 continuous-duration calibration
@@ -1310,7 +1311,7 @@ figure_3 <-
     "Horizontal bars = predicted Q10–Q90; vertical bars = observed group Q10–Q90"
   ) /
   figure_3b +
-  plot_layout(heights = c(0.14, 1.45, 0.14, 0.90)) +
+  plot_layout(heights = c(0.14, 2.2, 0.14, 0.90)) +
   plot_annotation(
     title = "Figure 3. Calibration of SPINE-TRACT probability and continuous-duration predictions",
     theme = theme(
@@ -1328,7 +1329,7 @@ save_figure(
   figure_3,
   "Figure_3_Calibration",
   width = 12.0,
-  height = 11.8
+  height = 14.5
 )
 
 # ------------------------------------------------------------------------------
@@ -1439,9 +1440,9 @@ ef1_a <- ggplot() +
     size = 3.0
   ) +
   box_layer(
-    0.76, 0.99, 0.42, 0.61,
+    0.76, 0.995, 0.39, 0.65,
     paste0(
-      "Excluded before direct presentation\n\nTransfer-in: ",
+      "Excluded before\ndirect presentation\nTransfer-in: ",
       comma(n_transfer_in),
       "\nUnknown transfer: ",
       comma(n_transfer_unknown)
@@ -1449,12 +1450,12 @@ ef1_a <- ggplot() +
     fill = "#FCE4D6",
     color = RED,
     text_color = BLACK,
-    size = 2.45
+    size = 3.0
   ) +
   box_layer(
-    0.01, 0.24, 0.18, 0.42,
+    0.005, 0.24, 0.16, 0.45,
     paste0(
-      "Excluded after direct presentation\n\nTransfer-out: ",
+      "Excluded after\ndirect presentation\nTransfer-out: ",
       comma(n_transfer_out),
       "\nAMA: ",
       comma(n_ama),
@@ -1464,7 +1465,7 @@ ef1_a <- ggplot() +
     fill = "#FCE4D6",
     color = RED,
     text_color = BLACK,
-    size = 2.35
+    size = 3.0
   ) +
   arrow_layer(0.50, 0.82, 0.50, 0.77, color = NAVY) +
   arrow_layer(0.50, 0.63, 0.50, 0.58, color = NAVY) +
@@ -1658,6 +1659,7 @@ for (id in all_output_specs$output_id) {
 
 all_calibration <- rbindlist(all_calibration_curves, fill = TRUE)
 all_anchors <- rbindlist(all_calibration_anchors, fill = TRUE)
+fwrite(all_anchors,file.path(source_dir,"eFigure_3_Anchors.csv"))
 fwrite(
   all_calibration,
   file.path(source_dir, "eFigure_3_Complete_2024_Calibration_Curves.csv")
@@ -1739,7 +1741,7 @@ make_complete_cal_panel <- function(id) {
     )
 }
 
-complete_panels <- lapply(all_output_specs$output_id, make_complete_cal_panel)
+complete_panels <- lapply(c("disposition_home","rehab","snf","ltach","other_inst","disposition_death_hospice","disposition_postacute",all_output_specs$output_id[4:15]), make_complete_cal_panel)
 
 efigure_3 <- wrap_plots(complete_panels, ncol = 4) +
   plot_annotation(
@@ -1931,7 +1933,7 @@ stage2b=ab[stage=="2B"];stage2c=ab[stage=="2C"]
 stopifnot(nrow(stage2b)==40,nrow(stage2c)==15,!anyNA(ab$variant))
 
 endpoint_labels <- c(
-  "discharge6" = "Disposition",
+  "discharge6" = "Disposition\n(6 classes)",
   "hlos3" = "HLOS",
   "icu3" = "ICU",
   "vent3" = "Ventilation",
@@ -2039,9 +2041,9 @@ if (nrow(heat_b) > 0L && nrow(heat_c) > 0L) {
     (
       ef5_a /
       ef5_b +
-      plot_layout(heights = c(1.55, 0.85), guides = "collect")
-    ) &
-      theme(legend.position = "bottom")
+      plot_layout(heights = c(1.55, 0.85), guides = "keep")
+    )
+
 
   efigure_5 <-
     efigure_5 +
@@ -2481,7 +2483,7 @@ if (
         title =
           "eFigure 6. Subgroup robustness and contextual calibration",
         caption =
-          "Subgroup analyses are descriptive robustness assessments. Panel B displays all eligible race, ethnicity, and payer groups meeting the prespecified minimum-N rule.",
+          "Pooled institutions include rehabilitation, SNF/intermediate care, LTACH and other institutions.\n Panel B displays all eligible race, ethnicity, and payer groups meeting the prespecified minimum-N rule.",
         theme =
           theme(
             plot.title =

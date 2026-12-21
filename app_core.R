@@ -1,5 +1,5 @@
 # SPINE-TRACT | Trauma Resource and Acute Care Trajectory Calculator
-# Source specification: 2020–2024 repaired-DX deployment, Stage 21.
+# Source specification: 2020–2024 repaired-DX deployment, spine6_v1.
 # UI mirrors TBI-TRACT. This application does not provide independent validation.
 
 suppressPackageStartupMessages({
@@ -8,85 +8,41 @@ suppressPackageStartupMessages({
   library(data.table)
   library(Matrix)
   library(xgboost)
-  library(reticulate)
 })
-
+stopifnot(packageVersion("xgboost") >= "3.0.0")
 `%||%` <- function(x, y) if (is.null(x) || !length(x)) y else x
-
-artifact_root <- Sys.getenv("SPINE_TRACT_APP_ARTIFACT_DIR", unset =
-  file.path("data", "deployment_2020_2024"))
-model_dir <- file.path(artifact_root, "models")
-encoder_dir <- file.path(artifact_root, "encoders")
 model_ids <- c(
-  "discharge3_final", "hlos3_final", "icu3_final", "vent3_final",
+  "discharge6_final", "hlos3_final", "icu3_final", "vent3_final",
   "operative_spine_intervention", "hospital_los",
   "icu_los_conditional", "ventilator_days_conditional"
 )
 duration_ids <- c("hospital_los", "icu_los_conditional", "ventilator_days_conditional")
-context_ids <- c("discharge3_final", "hlos3_final")
+context_ids <- c("discharge6_final", "hlos3_final")
 
-model_paths <- setNames(file.path(model_dir, paste0(model_ids, ".json")), model_ids)
-encoder_paths <- setNames(file.path(encoder_dir,
-                                   paste0(model_ids, "_encoder.rds")), model_ids)
-all_paths <- c(model_paths, encoder_paths)
-if (any(!file.exists(all_paths))) stop(
-  "Missing deployment artifacts (do not substitute the legacy model bundle):\n",
-  paste(all_paths[!file.exists(all_paths)], collapse = "\n"), call. = FALSE
-)
-
-read_entry <- function(id) {
-  md <- readRDS(encoder_paths[[id]])
-  required <- c("endpoint_id", "type", "predictors", "encoder", "feature_names",
-                "predictor_policy", "training_n", "training_years", "selected_rounds")
-  if (length(setdiff(required, names(md)))) stop(
-    id, " metadata missing: ", paste(setdiff(required, names(md)), collapse = ", "))
-  if (!identical(as.character(md$endpoint_id), id)) stop(id, " endpoint metadata mismatch")
-  if (!identical(as.integer(md$training_years), 2020:2024)) stop(id, " training-year mismatch")
-  want_policy <- if (id %in% context_ids) "final_context" else "final_core"
-  if (!identical(md$predictor_policy, want_policy)) stop(id, " predictor policy mismatch")
-  expected <- if (want_policy == "final_context") 57L else 54L
-  if (length(md$predictors) != expected) stop(id, " expected ", expected, " predictors")
-  if (length(md$feature_names) < expected || anyDuplicated(md$feature_names)) {
-    stop(id, " invalid encoded feature names")
-  }
-  if (!all(md$predictors %in% names(md$encoder$per_predictor))) {
-    stop(id, " missing per-predictor encoding specifications")
-  }
-  if (id %in% duration_ids && !identical(md$type, "joint_quantile")) {
-    stop(id, " should have joint_quantile objective")
-  }
-  if (id %in% duration_ids && !identical(as.numeric(md$quantile_alphas), c(.1,.5,.9))) {
-    stop(id, " unexpected quantile alphas")
-  }
-  md
+root6=file.path("data","spine6_v1")
+manifest6=data.table::fread(file.path(root6,"artifacts.csv"))
+expected6=c(paste0(model_ids,".json"),paste0(model_ids,".rds"))
+stopifnot(nrow(manifest6)==16L,setequal(manifest6$file,expected6))
+for(i in seq_len(16)){
+ path6=file.path(root6,manifest6$file[i])
+ stopifnot(identical(digest::digest(file=path6,algo="sha256"),manifest6$sha256[i]))
 }
-metadata <- setNames(lapply(model_ids, read_entry), model_ids)
-
-# R XGBoost classifiers: trained with sparse Matrix::Matrix inputs.
-class_models <- setNames(lapply(setdiff(model_ids, duration_ids), function(id) {
-  xgboost::xgb.load(model_paths[[id]])
-}), setdiff(model_ids, duration_ids))
-
-# Python XGBoost v3 joint-quantile boosters. Load once per R process.
-# Posit Connect Cloud provisions Python from requirements.txt/manifest.json.
-# Allow reticulate to use RETICULATE_PYTHON (if set by host) or its
-# environment discovery. Never select a workstation-specific Conda env here.
-py_xgb <- tryCatch(reticulate::import("xgboost", convert = FALSE),
-                   error = function(e) stop(
-                     "Python XGBoost is required for three joint-quantile models. ",
-                     "Install xgboost>=2 in the reticulate Python environment. Details: ",
-                     conditionMessage(e), call. = FALSE))
-py_ver <- as.character(reticulate::py_to_r(py_xgb$`__version__`))
-if (as.integer(strsplit(py_ver, "\\.")[[1L]][1L]) < 2L) {
-  stop("Python XGBoost >=2 required for joint-quantile inference; found ", py_ver)
-}
-duration_models <- setNames(lapply(duration_ids, function(id) {
-  py_xgb$Booster(model_file = normalizePath(model_paths[[id]], winslash = "/"))
-}), duration_ids)
-
+metadata=setNames(lapply(model_ids,function(id){
+ m=readRDS(file.path(root6,paste0(id,".rds")))
+ stopifnot(m$endpoint==id,all(m$training_years==2020:2024),length(m$training_years)==5,
+ length(m$predictors)==if(id %in% context_ids)57 else 54,
+ identical(m$sparse,!(id %in% duration_ids)),identical(m$log1p,id %in% duration_ids),
+ !anyDuplicated(m$feature_names),all(m$predictors %in% names(m$encoder)))
+ m$outcome_levels=m$levels
+ m$encoder=list(per_predictor=m$encoder)
+ m
+}),model_ids)
+stopifnot(identical(metadata$discharge6_final$levels,c("Home/home health","Inpatient rehabilitation",
+ "SNF or intermediate care","Long-term acute care hospital","Other institutional discharge","Death/hospice")))
+class_models=setNames(lapply(model_ids,function(id)xgboost::xgb.load(file.path(root6,paste0(id,".json")))),model_ids)
 used <- unique(unlist(lapply(metadata, `[[`, "predictors"), use.names = FALSE))
 if (length(used) != 57L) stop("Unexpected total SPINE-TRACT predictor count: ", length(used))
-context_vars <- setdiff(metadata$discharge3_final$predictors,
+context_vars <- setdiff(metadata$discharge6_final$predictors,
                         metadata$icu3_final$predictors)
 if (!setequal(context_vars, c("race_clean", "ethnicity_clean", "payer_clean"))) {
   stop("Unexpected social/contextual predictor set: ", paste(context_vars, collapse = ", "))
@@ -130,8 +86,8 @@ known_labels <- c(
   gcsq_unknown_recovered = "GCS assessment unknown",
   pupil_clean = "Pupillary response", sbp_clean = "Systolic blood pressure, mm Hg",
   pulse_clean = "Heart rate, beats/min", rr_clean = "Respiratory rate, breaths/min",
-  spo2_clean = "Oxygen saturation, %", temperature_c_recovered = "Temperature, °C",
-  respiratory_assistance_clean = "Respiratory assistance at initial assessment",
+  spo2_clean = "Oxygen saturation, %", temperature_c_clean = "Temperature, °C",
+  supplemental_oxygen_clean = "Supplemental oxygen at initial assessment",
   dx_thoracic_vertebral_fracture = "Thoracic vertebral fracture",
   dx_lumbar_vertebral_fracture = "Lumbar vertebral fracture",
   dx_tl_spinal_cord_injury_any = "Thoracolumbar spinal cord injury",
@@ -139,10 +95,10 @@ known_labels <- c(
   dx_tl_soft_tissue_any = "Thoracolumbar soft-tissue injury",
   dx_cervical_spine_injury = "Concomitant cervical spine injury",
   dx_tbi_any = "Concomitant traumatic brain injury",
-  dx_rib_fracture = "Rib fracture", dx_multiple_rib_fractures = "Multiple rib fractures",
-  dx_flail_chest = "Flail chest", dx_pulmonary_contusion_laceration = "Pulmonary contusion / laceration",
-  dx_pneumothorax_hemothorax = "Pneumothorax / hemothorax",
-  dx_abdominal_pelvic_injury = "Abdominal / pelvic injury",
+  dx_rib_fracture_any = "Rib fracture", dx_multiple_rib_fractures = "Multiple rib fractures",
+  dx_flail_chest = "Flail chest", dx_pulmonary_contusion_or_laceration = "Pulmonary contusion / laceration",
+  dx_pleural_air_blood_injury = "Pneumothorax / hemothorax",
+  dx_abdominal_visceral_vascular_injury = "Abdominal visceral or vascular injury",
   dx_upper_extremity_injury = "Upper-extremity injury",
   dx_lower_extremity_injury = "Lower-extremity injury"
 )
@@ -160,6 +116,8 @@ pretty_level <- function(v, z) {
   z <- trimws(as.character(z))
   if (z %in% c("__UNKNOWN__", "Unknown", "NA", "")) return("Unknown / not recorded")
   if (z == "__OTHER__") return("Other / not listed")
+  if(v=="mechanism_clean" && z=="Other")return("Other (includes slip without falling)")
+  if(v=="mechanism_clean" && z=="Firearm/explosive")return("Firearm or explosion")
   if (v == "sex_clean") {
     if (z == "SEX_1") return("Male")
     if (z == "SEX_2") return("Female")
@@ -200,7 +158,7 @@ numeric_limits <- list(
   pulse_clean = list(min=0, max=300, step=1, note="Interface range: 0–300 beats/min"),
   rr_clean = list(min=0, max=100, step=1, note="Interface range: 0–100 breaths/min"),
   spo2_clean = list(min=0, max=100, step=1, note="Interface range: 0–100%"),
-  temperature_c_recovered = list(min=25, max=45, step=.1, note="Interface range: 25–45 °C")
+  temperature_c_clean = list(min=25, max=45, step=.1, note="Interface range: 25–45 °C")
 )
 gcs_choices <- list(
   gcs_eye_clean = c("1 - None"="1", "2 - To pain"="2", "3 - To speech"="3",
@@ -242,16 +200,16 @@ quick_common <- intersect(used, c(
   "age_years", "sex_clean", "gcs_eye_clean", "gcs_verbal_clean", "gcs_motor_clean",
   "gcsq_intubated_recovered", "gcsq_sedated_paralyzed_recovered", "pupil_clean",
   "sbp_clean", "pulse_clean", "rr_clean", "spo2_clean", "mechanism_clean",
-  "respiratory_assistance_clean", "dx_thoracic_vertebral_fracture",
+  "supplemental_oxygen_clean", "dx_thoracic_vertebral_fracture",
   "dx_lumbar_vertebral_fracture", "dx_tl_spinal_cord_injury_any",
   "dx_tl_root_cauda_any", "dx_tl_soft_tissue_any", "dx_cervical_spine_injury",
   "dx_tbi_any", "pmhx_diabetes", "pmhx_anticoagulant_therapy"
 ))
 quick_sets <- list(
   disposition = intersect(unique(c(quick_common, context_vars, "pmhx_dementia", "pmhx_chf")), used),
-  hlos = intersect(unique(c(quick_common, context_vars, "dx_pulmonary_contusion_laceration")), used),
-  icu = intersect(unique(c(quick_common, "dx_rib_fracture", "dx_pneumothorax_hemothorax")), used),
-  ventilation = intersect(unique(c(quick_common, "dx_pulmonary_contusion_laceration")), used),
+  hlos = intersect(unique(c(quick_common, context_vars, "dx_pulmonary_contusion_or_laceration")), used),
+  icu = intersect(unique(c(quick_common, "dx_rib_fracture_any", "dx_pleural_air_blood_injury")), used),
+  ventilation = intersect(unique(c(quick_common, "dx_pulmonary_contusion_or_laceration")), used),
   operation = intersect(unique(c(quick_common, "dx_tl_spinal_cord_injury_any", "dx_tl_root_cauda_any")), used)
 )
 quick_choices <- c("Discharge disposition"="disposition",
@@ -317,7 +275,7 @@ collect_values <- function(input, allowed) {
   vals
 }
 
-# Byte-for-byte feature order and preprocessing parity with Stage 21.
+# Byte-for-byte feature order and preprocessing parity with spine6_v1.
 encode_values <- function(meta, vals, sparse = FALSE) {
   features <- as.character(meta$feature_names)
   X <- matrix(0, nrow=1L, ncol=length(features), dimnames=list(NULL,features))
@@ -345,25 +303,25 @@ encode_values <- function(meta, vals, sparse = FALSE) {
 
 raw_class <- function(id, vals) {
   md <- metadata[[id]]
-  X <- encode_values(md,vals,sparse=TRUE) # mirrors Stage 21 classification sparse input
+  X <- encode_values(md,vals,sparse=TRUE) # mirrors spine6_v1 classification sparse input
   dm <- xgboost::xgb.DMatrix(X, missing=NA_real_)
   as.numeric(stats::predict(class_models[[id]],dm))
 }
-raw_duration <- function(id, vals) {
-  md <- metadata[[id]]
-  X <- encode_values(md,vals,sparse=FALSE) # mirrors Stage 21 duration dense input
-  dm <- py_xgb$DMatrix(X, missing=NA_real_)
-  z <- duration_models[[id]]$predict(dm)
-  as.numeric(reticulate::py_to_r(z))
+
+raw_duration=function(id,vals){
+ X=encode_values(metadata[[id]],vals,sparse=FALSE)
+ as.numeric(predict(class_models[[id]],xgb.DMatrix(X,missing=NA_real_)))
 }
 pred_multi <- function(id, vals) {
   p <- raw_class(id,vals)
   lev <- as.character(metadata[[id]]$outcome_levels)
-  if (length(lev)!=3L || length(p)!=3L || any(!is.finite(p)) ||
-      any(p < -1e-6) || any(p > 1+1e-6)) stop(id, " invalid 3-class output")
-  p <- pmax(0,pmin(1,p))
+
+  k=if(id=="discharge6_final")6L else 3L
+  if(length(lev)!=k || length(p)!=k || any(!is.finite(p)) ||
+     any(p<0|p>1))stop("Invalid class probabilities for ",id)
   if (abs(sum(p)-1)>1e-4) stop(id, " multiclass probabilities fail normalization QC")
-  data.table(class=lev,probability=p/sum(p))
+
+  data.table(class=lev,probability=p)
 }
 pred_binary <- function(id, vals) {
   p <- raw_class(id,vals)
@@ -423,6 +381,13 @@ operation_section <- function(p) section_ui("Recorded thoracolumbar operation",
   "Probability of recorded treatment receipt",div(class="result-grid",
    probability_card("Recorded thoracolumbar operative treatment",p,"result-neuro")))
 
+
+discharge_cards=function(x){
+ keep=x$class!="Other institutional discharge"
+ stopifnot(sum(keep)==5L)
+ tagList(prob_cards(x[keep,],"result-disposition"),
+ div(class="small-note","Other institutional destinations are included in the model and omitted here. Displayed probabilities may total less than 100%."))
+}
 # Same visual design system as the TBI-TRACT calculator.
 css <- "
 body{background:#f4f7fb;color:#243447}.app{max-width:1450px;margin:auto;padding:22px}.hero,.card{background:white;border:1px solid #e3ebf3;border-radius:22px;box-shadow:0 8px 26px rgba(31,52,73,.06)}
@@ -439,6 +404,7 @@ ui <- bslib::page_fluid(
       div(if (file.exists("www/ohsu_logo.png")) img(src="ohsu_logo.png",class="logo") else strong("OHSU")),
       div(h1("SPINE-TRACT: Trauma Resource and Acute Care Trajectory Calculator",class="title"),
           p("Early inpatient trajectory estimates for adults with acute thoracolumbar spine trauma after initial trauma-center evaluation and diagnostic workup",class="subtitle")))),
+    div(class="notice","Research use only. Restricted to the study’s narrow adult thoracolumbar injury cohort. In broader-only cases the model predicted surgery in 22.2% on average versus 2.8% observed. Do not use it to determine surgical indication."),
     bslib::layout_columns(col_widths=c(4,8),
       div(class="sticky",bslib::card(bslib::card_body(
         h2("Calculator mode",class="section-title"),
@@ -469,25 +435,25 @@ ui <- bslib::page_fluid(
           "phenotypes are available. Registry-derived diagnoses are not individually timestamped;",
           "some treatment or ICU/ventilation exposure can already be present at assessment."))),
         div(h3("What it estimates"),p(paste(
-          "Three-class discharge disposition; categorized hospital LOS (≤7, 8–19, ≥20 days);",
+          "Six discharge destinations, five displayed.  categorized hospital LOS (≤7, 8–19, ≥20 days);",
           "three-class ICU and invasive mechanical-ventilation trajectories; unconditional",
           "hospital LOS and conditional ICU/ventilator-duration quantiles; and likelihood",
           "of recorded thoracolumbar operative treatment receipt."))),
         div(h3("2024 temporal performance"),p(paste(
-          "AUROC: post-acute facility 0.776; death/hospice 0.925; any ICU 0.874;",
+          "AUROC: rehabilitation 0.727, SNF/intermediate care 0.807, LTACH 0.857; death/hospice 0.925; any ICU 0.874;",
           "ICU ≥8 days 0.898; any ventilation 0.936; ventilation ≥8 days 0.932;",
           "hospital LOS ≥20 days 0.854; recorded thoracolumbar operation 0.761."))),
         div(h3("Duration performance"),p(paste(
-          "2024 median-prediction MAE was 4.82 days for hospital LOS, 4.21 days",
+          "2024 median-prediction MAE was 4.83 days for hospital LOS, 4.21 days",
           "for conditional ICU LOS, and 5.46 days for conditional ventilation duration.",
-          "Observed coverage of estimated Q10–Q90 ranges was 79.5%, 82.0%, and 79.5%, respectively."))),
+          "Observed coverage of estimated Q10–Q90 ranges was 79.5%, 81.9%, and 79.1%, respectively."))),
         div(h3("How to interpret it"),p(paste(
           "Predictions are estimates, not guarantees. Q10–Q90 forecasts are estimated quantile",
           "ranges, not guaranteed 80% prediction intervals. Race, ethnicity, and payer",
           "are used only for disposition and categorized hospital LOS and can encode inequities;",
           "model calibration alone does not establish equitable use."))),
         div(h3("Validation status"),p(paste(
-          "Published performance reflects development-informed rolling-origin temporal evaluation",
+          "Reported performance reflects development-informed rolling-origin temporal evaluation",
           "during 2022–2024, not independent external validation. Deployment models were then fit",
           "on eligible 2020–2024 records, with internal CV used only to choose boosting rounds.",
           "External and prospective validation remain pending."))),
@@ -538,7 +504,7 @@ server <- function(input,output,session) {
     errors <- validate_numeric_inputs(input,allowed())
     validate(need(!length(errors),paste(errors,collapse=" ")))
     vals <- collect_values(input,allowed()); ep <- endpoint()
-    disp <- function() pred_multi("discharge3_final",vals)
+    disp <- function() pred_multi("discharge6_final",vals)
     hlos <- function() list(trajectory=pred_multi("hlos3_final",vals),
                              duration=pred_quantiles("hospital_los",vals))
     icu <- function() list(trajectory=pred_multi("icu3_final",vals),
@@ -546,9 +512,7 @@ server <- function(input,output,session) {
     vent <- function() list(trajectory=pred_multi("vent3_final",vals),
                              duration=pred_quantiles("ventilator_days_conditional",vals))
     operation <- function() pred_binary("operative_spine_intervention",vals)
-    airway_positive <- isTRUE(vals$gcsq_intubated_recovered==1) ||
-      (is.character(vals$respiratory_assistance_clean) &&
-       grepl("assist",vals$respiratory_assistance_clean,ignore.case=TRUE))
+    airway_positive <- isTRUE(vals$gcsq_intubated_recovered==1)
     if (mode()=="quick") {
       if (ep=="disposition") return(list(mode="quick",ep=ep,disposition=disp()))
       if (ep=="hlos") return(c(list(mode="quick",ep=ep),hlos()))
@@ -562,12 +526,12 @@ server <- function(input,output,session) {
   output$results <- renderUI({
     r <- results_data(); req(r)
     airway_note <- if (isTRUE(r$airway)) div(class="notice",paste(
-      "Respiratory assistance or intubation is already present at initial assessment.",
+      "Intubation is already recorded at the initial GCS assessment.",
       "Interpret any-ventilation probability as a full-hospitalization trajectory, not a",
       "purely future incidence estimate.")) else NULL
     if (r$mode=="quick") {
       if (r$ep=="disposition") return(section_ui("Discharge disposition",
-        "Mutually exclusive probabilities",prob_cards(r$disposition,"result-disposition")))
+        "Mutually exclusive probabilities",discharge_cards(r$disposition)))
       if (r$ep=="hlos") return(section_ui("Hospital length of stay",
         "Trajectory + continuous forecast",traj_duration(r$trajectory,r$duration,
         "result-hospital","Predicted median hospital LOS")))
@@ -584,7 +548,7 @@ server <- function(input,output,session) {
     }
     tagList(airway_note,
       section_ui("Discharge disposition","Mutually exclusive probabilities",
-        prob_cards(r$disposition,"result-disposition")),
+        discharge_cards(r$disposition)),
       section_ui("Hospital length of stay","Trajectory + continuous forecast",
         traj_duration(r$hlos$trajectory,r$hlos$duration,
           "result-hospital","Predicted median hospital LOS")),
@@ -604,9 +568,10 @@ server <- function(input,output,session) {
         "Quick preview uses the same deployed endpoint model but omitted information is",
         "missing/unknown. Use Complete mode for the full-input model workflow."))
     } else span(paste(
-      "Within each multiclass endpoint, probabilities sum to 100%.",
+      "Discharge estimates use all six destinations as the denominator.",
       "ICU and ventilation duration estimates are conditional on resource use.",
       "Ranges are estimated 10th–90th percentile intervals."))
   })
 }
 shinyApp(ui,server)
+

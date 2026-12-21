@@ -86,8 +86,8 @@ known_labels <- c(
   gcsq_unknown_recovered = "GCS assessment unknown",
   pupil_clean = "Pupillary response", sbp_clean = "Systolic blood pressure, mm Hg",
   pulse_clean = "Heart rate, beats/min", rr_clean = "Respiratory rate, breaths/min",
-  spo2_clean = "Oxygen saturation, %", temperature_c_recovered = "Temperature, °C",
-  respiratory_assistance_clean = "Respiratory assistance at initial assessment",
+  spo2_clean = "Oxygen saturation, %", temperature_c_clean = "Temperature, °C",
+  supplemental_oxygen_clean = "Supplemental oxygen at initial assessment",
   dx_thoracic_vertebral_fracture = "Thoracic vertebral fracture",
   dx_lumbar_vertebral_fracture = "Lumbar vertebral fracture",
   dx_tl_spinal_cord_injury_any = "Thoracolumbar spinal cord injury",
@@ -95,10 +95,10 @@ known_labels <- c(
   dx_tl_soft_tissue_any = "Thoracolumbar soft-tissue injury",
   dx_cervical_spine_injury = "Concomitant cervical spine injury",
   dx_tbi_any = "Concomitant traumatic brain injury",
-  dx_rib_fracture = "Rib fracture", dx_multiple_rib_fractures = "Multiple rib fractures",
-  dx_flail_chest = "Flail chest", dx_pulmonary_contusion_laceration = "Pulmonary contusion / laceration",
-  dx_pneumothorax_hemothorax = "Pneumothorax / hemothorax",
-  dx_abdominal_pelvic_injury = "Abdominal / pelvic injury",
+  dx_rib_fracture_any = "Rib fracture", dx_multiple_rib_fractures = "Multiple rib fractures",
+  dx_flail_chest = "Flail chest", dx_pulmonary_contusion_or_laceration = "Pulmonary contusion / laceration",
+  dx_pleural_air_blood_injury = "Pneumothorax / hemothorax",
+  dx_abdominal_visceral_vascular_injury = "Abdominal visceral or vascular injury",
   dx_upper_extremity_injury = "Upper-extremity injury",
   dx_lower_extremity_injury = "Lower-extremity injury"
 )
@@ -158,7 +158,7 @@ numeric_limits <- list(
   pulse_clean = list(min=0, max=300, step=1, note="Interface range: 0–300 beats/min"),
   rr_clean = list(min=0, max=100, step=1, note="Interface range: 0–100 breaths/min"),
   spo2_clean = list(min=0, max=100, step=1, note="Interface range: 0–100%"),
-  temperature_c_recovered = list(min=25, max=45, step=.1, note="Interface range: 25–45 °C")
+  temperature_c_clean = list(min=25, max=45, step=.1, note="Interface range: 25–45 °C")
 )
 gcs_choices <- list(
   gcs_eye_clean = c("1 - None"="1", "2 - To pain"="2", "3 - To speech"="3",
@@ -200,16 +200,16 @@ quick_common <- intersect(used, c(
   "age_years", "sex_clean", "gcs_eye_clean", "gcs_verbal_clean", "gcs_motor_clean",
   "gcsq_intubated_recovered", "gcsq_sedated_paralyzed_recovered", "pupil_clean",
   "sbp_clean", "pulse_clean", "rr_clean", "spo2_clean", "mechanism_clean",
-  "respiratory_assistance_clean", "dx_thoracic_vertebral_fracture",
+  "supplemental_oxygen_clean", "dx_thoracic_vertebral_fracture",
   "dx_lumbar_vertebral_fracture", "dx_tl_spinal_cord_injury_any",
   "dx_tl_root_cauda_any", "dx_tl_soft_tissue_any", "dx_cervical_spine_injury",
   "dx_tbi_any", "pmhx_diabetes", "pmhx_anticoagulant_therapy"
 ))
 quick_sets <- list(
   disposition = intersect(unique(c(quick_common, context_vars, "pmhx_dementia", "pmhx_chf")), used),
-  hlos = intersect(unique(c(quick_common, context_vars, "dx_pulmonary_contusion_laceration")), used),
-  icu = intersect(unique(c(quick_common, "dx_rib_fracture", "dx_pneumothorax_hemothorax")), used),
-  ventilation = intersect(unique(c(quick_common, "dx_pulmonary_contusion_laceration")), used),
+  hlos = intersect(unique(c(quick_common, context_vars, "dx_pulmonary_contusion_or_laceration")), used),
+  icu = intersect(unique(c(quick_common, "dx_rib_fracture_any", "dx_pleural_air_blood_injury")), used),
+  ventilation = intersect(unique(c(quick_common, "dx_pulmonary_contusion_or_laceration")), used),
   operation = intersect(unique(c(quick_common, "dx_tl_spinal_cord_injury_any", "dx_tl_root_cauda_any")), used)
 )
 quick_choices <- c("Discharge disposition"="disposition",
@@ -512,9 +512,7 @@ server <- function(input,output,session) {
     vent <- function() list(trajectory=pred_multi("vent3_final",vals),
                              duration=pred_quantiles("ventilator_days_conditional",vals))
     operation <- function() pred_binary("operative_spine_intervention",vals)
-    airway_positive <- isTRUE(vals$gcsq_intubated_recovered==1) ||
-      (is.character(vals$respiratory_assistance_clean) &&
-       grepl("assist",vals$respiratory_assistance_clean,ignore.case=TRUE))
+    airway_positive <- isTRUE(vals$gcsq_intubated_recovered==1)
     if (mode()=="quick") {
       if (ep=="disposition") return(list(mode="quick",ep=ep,disposition=disp()))
       if (ep=="hlos") return(c(list(mode="quick",ep=ep),hlos()))
@@ -528,7 +526,7 @@ server <- function(input,output,session) {
   output$results <- renderUI({
     r <- results_data(); req(r)
     airway_note <- if (isTRUE(r$airway)) div(class="notice",paste(
-      "Respiratory assistance or intubation is already present at initial assessment.",
+      "Intubation is already recorded at the initial GCS assessment.",
       "Interpret any-ventilation probability as a full-hospitalization trajectory, not a",
       "purely future incidence estimate.")) else NULL
     if (r$mode=="quick") {
